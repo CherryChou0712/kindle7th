@@ -1,1 +1,99 @@
+name: Build Kindle dashboard image
+
+on:
+  schedule:
+    # 每小時跑一次（UTC）。GitHub 免費排程常延遲 5-15 分鐘，屬正常現象。
+    - cron: "0 * * * *"
+  workflow_dispatch:        # 允許手動按鈕觸發
+  push:
+    branches: [ main ]
+    paths:
+      - "render.html"
+      - ".github/workflows/build.yml"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  # 不可設 true：中斷進行中的 Pages 部署會讓站台處於不一致狀態
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 注意：不要 apt install chromium-browser。
+      # 在 Ubuntu 24.04 上那只是一個指向 snap 的空殼套件，裝完不會有可執行檔，
+      # 而且 apt 可能回傳成功，下一步才 command not found。
+      # GitHub runner 已預裝 google-chrome，直接用即可。
+      - name: Install 中文字型 + ImageMagick
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk imagemagick
+          google-chrome --version
+
+      - name: Screenshot 600x800
+        run: |
+          mkdir -p out
+          # timeout 60 是保險絲：萬一天氣 API 卡住，虛擬時鐘會暫停而讓程序永遠掛著
+          timeout 60 google-chrome \
+            --headless=new \
+            --disable-gpu \
+            --no-sandbox \
+            --hide-scrollbars \
+            --force-device-scale-factor=1 \
+            --window-size=600,800 \
+            --virtual-time-budget=15000 \
+            --timeout=20000 \
+            --screenshot=out/raw.png \
+            "file://$PWD/render.html"
+          test -s out/raw.png || { echo "截圖失敗"; exit 1; }
+
+      - name: 轉成 Kindle 友善的 8-bit 灰階 PNG
+        run: |
+          # 必須是 PNG color type 0（灰階）。
+          # 千萬不要用 PNG8:，那會產生索引調色盤 PNG，Kindle 顯示為全白。
+          convert out/raw.png \
+            -colorspace Gray \
+            -resize 600x800! \
+            -dither FloydSteinberg -colors 16 \
+            -depth 8 \
+            -type Grayscale \
+            -define png:color-type=0 \
+            -strip \
+            out/dashboard.png
+          # 自我驗證：確認真的是 color_type 0，否則讓 build 失敗
+          identify -verbose out/dashboard.png | grep -q "png:IHDR.color_type: 0" \
+            || { echo "PNG 格式錯誤，Kindle 會顯示白畫面"; exit 1; }
+          identify out/dashboard.png
+          ls -lh out/
+
+      - name: 放上首頁方便預覽
+        run: |
+          cat > out/index.html <<'EOF'
+          <!doctype html><meta charset=utf-8>
+          <title>Kindle Dashboard</title>
+          <body style="background:#222;text-align:center;padding:20px">
+          <img src="dashboard.png" style="border:1px solid #888">
+          </body>
+          EOF
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: out
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
 
