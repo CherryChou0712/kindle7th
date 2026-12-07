@@ -1,0 +1,47 @@
+name: Keepalive
+
+# 為什麼需要這個檔案：
+# GitHub 規定公開 repo 若連續 60 天沒有任何提交活動，排程任務(schedule)會被「靜默停用」。
+# 不會報錯、不會變紅，你的看板圖就只是默默停在某一刻不再更新。
+# 這個 workflow 每月初提交一次，製造活動紀錄，讓 build.yml 的排程永遠不會被停用。
+
+on:
+  schedule:
+    # 每月 1 號 03:17 UTC。挑一個冷門時間，避開整點的全球尖峰以減少延遲。
+    - cron: "17 3 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write     # 需要寫入權限才能推送 commit
+
+concurrency:
+  group: keepalive
+  cancel-in-progress: false
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 更新時間戳並提交
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          mkdir -p .keepalive
+          date -u +"%Y-%m-%dT%H:%M:%SZ" > .keepalive/last-run.txt
+
+          git add .keepalive/last-run.txt
+
+          # --allow-empty 作為保險：即使內容湊巧沒變也仍產生一個 commit，
+          # 否則這個月就等於沒有活動，保活就失效了。
+          git commit --allow-empty -m "chore: keepalive $(date -u +%Y-%m-%d)"
+          git push
+
+      - name: 說明
+        run: |
+          echo "已提交保活紀錄。build.yml 的排程計時器已重置。"
+          echo "下次保活：下個月 1 號。"
