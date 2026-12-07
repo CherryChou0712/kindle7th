@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<title>Kindle Dashboard</title>
+<style>
+  /* ===== Kindle 7 代螢幕為 600 x 800 直式、16 階灰 ===== */
+  :root { color-scheme: light; }
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body {
+    width:600px; height:800px;
+    background:#fff; color:#000;
+    font-family:"Noto Sans CJK TC","Noto Sans TC","DejaVu Sans",sans-serif;
+  }
+  body { display:flex; flex-direction:column; padding:18px 20px; }
+
+  /* ---- 頂部：時間 ---- */
+  .clock { text-align:center; border-bottom:3px solid #000; padding-bottom:10px; }
+  .time  { font-size:88px; font-weight:700; line-height:1; letter-spacing:-2px; }
+  .date  { font-size:20px; margin-top:6px; letter-spacing:1px; }
+  /* 農曆那一行 */
+  .lunar { font-size:19px; margin-top:5px; font-weight:700; }
+  .lunar .gz { font-weight:400; font-size:17px; color:#555; }
+
+  /* ---- 節氣條 ---- */
+  .term {
+    display:flex; justify-content:space-between; align-items:center;
+    font-size:16px; padding:7px 4px; border-bottom:2px solid #000;
+  }
+  .term .now { font-weight:700; font-size:18px; }
+  .term .next { color:#555; }
+  /* 今天就是節氣時，整條反白強調 */
+  .term.isToday { background:#000; color:#fff; padding-left:10px; padding-right:10px; }
+  .term.isToday .next { color:#ddd; }
+
+  /* ---- 天氣 ---- */
+  .weather { display:flex; align-items:center; justify-content:space-between;
+             padding:12px 4px; border-bottom:2px solid #000; }
+  .wx-now  { display:flex; align-items:baseline; gap:10px; }
+  .wx-temp { font-size:50px; font-weight:700; line-height:1; }
+  .wx-desc { font-size:19px; }
+  .wx-meta { font-size:16px; text-align:right; line-height:1.45; }
+
+  /* ---- 月曆 ---- */
+  .cal { flex:1; display:flex; flex-direction:column; padding-top:10px; }
+  .cal-title { font-size:22px; font-weight:700; text-align:center; margin-bottom:8px; }
+  table { width:100%; border-collapse:collapse; flex:1; }
+  th { font-size:15px; font-weight:700; padding:4px 0; border-bottom:2px solid #000; }
+  td { text-align:center; vertical-align:middle; padding:2px 0; }
+  /* 每一格：上面國曆、下面農曆 */
+  .dnum { font-size:20px; line-height:1.1; }
+  .dsub { font-size:11px; line-height:1.2; color:#555; }
+  /* 節氣與初一用粗體標示，這是這張表最重要的資訊 */
+  .dsub.hl { font-weight:700; color:#000; }
+  td.dim .dnum, td.dim .dsub { color:#bbb; }
+  td.sun .dnum, th.sun { color:#666; }
+  /* 今天：粗黑圓框 */
+  td.today .dnum {
+    display:inline-flex; align-items:center; justify-content:center;
+    width:32px; height:32px; border:3px solid #000; border-radius:50%;
+    font-weight:700;
+  }
+
+  .footer { font-size:12px; color:#666; text-align:center; padding-top:6px; }
+</style>
+</head>
+<body>
+
+  <div class="clock">
+    <div class="time" id="time">--:--</div>
+    <div class="date" id="date">載入中…</div>
+    <div class="lunar" id="lunar"></div>
+  </div>
+
+  <div class="term" id="termBar">
+    <div class="now" id="termNow"></div>
+    <div class="next" id="termNext"></div>
+  </div>
+
+  <div class="weather">
+    <div class="wx-now">
+      <div class="wx-temp" id="wxTemp">--°</div>
+      <div class="wx-desc" id="wxDesc">載入中…</div>
+    </div>
+    <div class="wx-meta" id="wxMeta"></div>
+  </div>
+
+  <div class="cal">
+    <div class="cal-title" id="calTitle"></div>
+    <table>
+      <thead><tr id="calHead"></tr></thead>
+      <tbody id="calBody"></tbody>
+    </table>
+  </div>
+
+  <div class="footer" id="footer"></div>
+
+<script>
+/* ================= 設定區：改這裡就好 ================= */
+const CONFIG = {
+  LAT: 25.0330,            // 緯度（預設台北）
+  LON: 121.5654,           // 經度
+  TZ:  "Asia/Taipei",      // 時區
+  LOCALE: "zh-TW"
+};
+/* ==================================================== */
+
+
+/* ============================================================
+   農曆與二十四節氣：天文演算法
+   參考 Jean Meeus, Astronomical Algorithms 2nd ed.
+   以 UTC+8 為換日基準（與台灣/中國官方農曆一致）
+   ============================================================ */
+const Lunar = (function(){
+  const RAD = Math.PI/180;
+
+  function toJD(y,m,d){
+    if(m<=2){y-=1;m+=12;}
+    const A=Math.floor(y/100), B=2-A+Math.floor(A/4);
+    return Math.floor(365.25*(y+4716))+Math.floor(30.6001*(m+1))+d+B-1524.5;
+  }
+  function fromJD(jd){
+    let Z=Math.floor(jd+0.5), F=jd+0.5-Z, A=Z;
+    if(Z>=2299161){const a=Math.floor((Z-1867216.25)/36524.25); A=Z+1+a-Math.floor(a/4);}
+    const B=A+1524, C=Math.floor((B-122.1)/365.25), D=Math.floor(365.25*C), E=Math.floor((B-D)/30.6001);
+    const day=B-D-Math.floor(30.6001*E)+F;
+    const m=E<14?E-1:E-13, y=m>2?C-4716:C-4715;
+    return {y,m,d:Math.floor(day),frac:day-Math.floor(day)};
+  }
+  function deltaT(y){
+    let t,u;
+    if(y>=2005&&y<2050){t=y-2000; return 62.92+0.32217*t+0.005589*t*t;}
+    if(y>=1986&&y<2005){t=y-2000;
+      return 63.86+0.3345*t-0.060374*t*t+0.0017275*t*t*t+0.000651814*t*t*t*t+0.00002373599*t*t*t*t*t;}
+    if(y>=2050&&y<2150){u=(y-1820)/100; return -20+32*u*u-0.5628*(2150-y);}
+    u=(y-1820)/100; return -20+32*u*u;
+  }
+  function newMoonJDE(k){
+    const T=k/1236.85, T2=T*T, T3=T2*T, T4=T3*T;
+    let JDE=2451550.09766+29.530588861*k+0.00015437*T2-0.000000150*T3+0.00000000073*T4;
+    const E=1-0.002516*T-0.0000074*T2;
+    const M=(2.5534+29.10535670*k-0.0000014*T2-0.00000011*T3)*RAD;
+    const Mp=(201.5643+385.81693528*k+0.0107582*T2+0.00001238*T3-0.000000058*T4)*RAD;
+    const F=(160.7108+390.67050284*k-0.0016118*T2-0.00000227*T3+0.000000011*T4)*RAD;
+    const O=(124.7746-1.56375588*k+0.0020672*T2+0.00000215*T3)*RAD;
+    let c=0;
+    c+=-0.40720*Math.sin(Mp);      c+= 0.17241*E*Math.sin(M);
+    c+= 0.01608*Math.sin(2*Mp);    c+= 0.01039*Math.sin(2*F);
+    c+= 0.00739*E*Math.sin(Mp-M);  c+=-0.00514*E*Math.sin(Mp+M);
+    c+= 0.00208*E*E*Math.sin(2*M); c+=-0.00111*Math.sin(Mp-2*F);
+    c+=-0.00057*Math.sin(Mp+2*F);  c+= 0.00056*E*Math.sin(2*Mp+M);
+    c+=-0.00042*Math.sin(3*Mp);    c+= 0.00042*E*Math.sin(M+2*F);
+    c+= 0.00038*E*Math.sin(M-2*F); c+=-0.00024*E*Math.sin(2*Mp-M);
+    c+=-0.00017*Math.sin(O);       c+=-0.00007*Math.sin(Mp+2*M);
+    c+= 0.00004*Math.sin(2*Mp-2*F);c+= 0.00004*Math.sin(3*M);
+    c+= 0.00003*Math.sin(Mp+M-2*F);c+= 0.00003*Math.sin(2*Mp+2*F);
+    c+=-0.00003*Math.sin(Mp+M+2*F);c+= 0.00003*Math.sin(Mp-M+2*F);
+    c+=-0.00002*Math.sin(Mp-M-2*F);c+=-0.00002*Math.sin(3*Mp+M);
+    c+= 0.00002*Math.sin(4*Mp);
+    JDE+=c;
+    const ADD=[[299.77+0.107408*k-0.009173*T2,0.000325],[251.88+0.016321*k,0.000165],
+      [251.83+26.651886*k,0.000164],[349.42+36.412478*k,0.000126],
+      [84.66+18.206239*k,0.000110],[141.74+53.303771*k,0.000062],
+      [207.14+2.453732*k,0.000060],[154.84+7.306860*k,0.000056],
+      [34.52+27.261239*k,0.000047],[207.19+0.121824*k,0.000042],
+      [291.34+1.844379*k,0.000040],[161.72+24.198154*k,0.000037],
+      [239.56+25.513099*k,0.000035],[331.55+3.592518*k,0.000023]];
+    for(let i=0;i<ADD.length;i++) JDE+=ADD[i][1]*Math.sin(ADD[i][0]*RAD);
+    return JDE;
+  }
+  function sunLongitude(jde){
+    const T=(jde-2451545.0)/36525, T2=T*T;
+    const L0=280.46646+36000.76983*T+0.0003032*T2;
+    const M=(357.52911+35999.05029*T-0.0001537*T2)*RAD;
+    const C=(1.914602-0.004817*T-0.000014*T2)*Math.sin(M)
+           +(0.019993-0.000101*T)*Math.sin(2*M)+0.000289*Math.sin(3*M);
+    const Om=(125.04-1934.136*T)*RAD;
+    let app=(L0+C)-0.00569-0.00478*Math.sin(Om);
+    app%=360; if(app<0)app+=360;
+    return app;
+  }
+  function solarTermJDE(target, approx){
+    let jde=approx;
+    for(let i=0;i<30;i++){
+      let diff=target-sunLongitude(jde);
+      while(diff>180)diff-=360;
+      while(diff<-180)diff+=360;
+      if(Math.abs(diff)<1e-7)break;
+      jde+=diff*365.2422/360;
+    }
+    return jde;
+  }
+  function jdeToLocalDayNum(jde,year){
+    return Math.floor((jde - deltaT(year)/86400) + 8/24 + 0.5);
+  }
+  function dayNumToDate(n){ return fromJD(n-0.5); }
+  function dateToDayNum(y,m,d){ return Math.floor(toJD(y,m,d)+0.5); }
+
+  function newMoonDays(fromY,toY){
+    const kS=Math.floor((fromY-2000)*12.3685)-4, kE=Math.ceil((toY-2000)*12.3685)+4;
+    const out=[];
+    for(let k=kS;k<=kE;k++) out.push(jdeToLocalDayNum(newMoonJDE(k), Math.round(2000+k/12.3685)));
+    return out.filter(function(v,i,a){return a.indexOf(v)===i;}).sort(function(a,b){return a-b;});
+  }
+  const termDayCache={};
+  function termDay(year,deg){
+    const key=year+'_'+deg;
+    if(termDayCache[key]!==undefined) return termDayCache[key];
+    const approx=toJD(year,1,1)+((deg+90)%360)*365.2422/360;
+    let res=null;
+    for(const off of [-365,0,365]){
+      const dn=jdeToLocalDayNum(solarTermJDE(deg,approx+off),year);
+      if(dayNumToDate(dn).y===year){res=dn;break;}
+    }
+    if(res===null) res=jdeToLocalDayNum(solarTermJDE(deg,approx),year);
+    termDayCache[key]=res;
+    return res;
+  }
+
+  const MONTH_NAMES=['正','二','三','四','五','六','七','八','九','十','十一','十二'];
+  const DAY_NAMES=['初一','初二','初三','初四','初五','初六','初七','初八','初九','初十',
+    '十一','十二','十三','十四','十五','十六','十七','十八','十九','二十',
+    '廿一','廿二','廿三','廿四','廿五','廿六','廿七','廿八','廿九','三十'];
+  const TERM_NAMES=['冬至','小寒','大寒','立春','雨水','驚蟄','春分','清明','穀雨','立夏','小滿','芒種',
+    '夏至','小暑','大暑','立秋','處暑','白露','秋分','寒露','霜降','立冬','小雪','大雪'];
+  const STEMS='甲乙丙丁戊己庚辛壬癸', BRANCHES='子丑寅卯辰巳午未申酉戌亥', ZODIAC='鼠牛虎兔龍蛇馬羊猴雞狗豬';
+
+  function buildYear(gYear){
+    const ws0=termDay(gYear-1,270), ws1=termDay(gYear,270);
+    const nms=newMoonDays(gYear-2,gYear+1);
+    let i0=-1,i1=-1;
+    for(let i=0;i<nms.length-1;i++){
+      if(nms[i]<=ws0&&ws0<nms[i+1]) i0=i;
+      if(nms[i]<=ws1&&ws1<nms[i+1]) i1=i;
+    }
+    if(i0<0||i1<0) return null;
+    const nMonths=i1-i0;
+    let leapIndex=-1;
+    if(nMonths===13){
+      for(let j=1;j<=13;j++){
+        const s=nms[i0+j], e=nms[i0+j+1];
+        let has=false;
+        for(let q=0;q<12&&!has;q++){
+          const deg=(270+q*30)%360;
+          for(const yy of [gYear-1,gYear]){
+            const td=termDay(yy,deg);
+            if(td>=s&&td<e){has=true;break;}
+          }
+        }
+        if(!has){leapIndex=j;break;}
+      }
+    }
+    const months=[];
+    let monthNum=11;
+    for(let j=0;j<=nMonths;j++){
+      const start=nms[i0+j], end=nms[i0+j+1];
+      if(j===leapIndex){
+        months.push({start:start,end:end,num:months.length?months[months.length-1].num:monthNum,leap:true});
+      }else{
+        months.push({start:start,end:end,num:monthNum,leap:false});
+        monthNum=monthNum%12+1;
+      }
+    }
+    return months;
+  }
+  const yearCache={};
+  function getMonths(gy){
+    if(!yearCache[gy]) yearCache[gy]=buildYear(gy);
+    return yearCache[gy];
+  }
+  function chineseNewYearDay(gy){
+    for(const g of [gy,gy+1]){
+      const ms=getMonths(g); if(!ms)continue;
+      for(const mo of ms) if(mo.num===1&&!mo.leap&&dayNumToDate(mo.start).y===gy) return mo.start;
+    }
+    return null;
+  }
+  function toLunar(y,m,d){
+    const dn=dateToDayNum(y,m,d);
+    for(const gy of [y,y+1]){
+      const ms=getMonths(gy); if(!ms)continue;
+      for(const mo of ms){
+        if(dn>=mo.start&&dn<mo.end){
+          const idx=dn-mo.start;
+          const cny=chineseNewYearDay(y);
+          return {
+            monthNum:mo.num, leap:mo.leap, day:idx+1,
+            monthName:(mo.leap?'閏':'')+MONTH_NAMES[mo.num-1]+'月',
+            dayName:DAY_NAMES[idx],
+            lyear:(cny!==null&&dn>=cny)?y:y-1
+          };
+        }
+      }
+    }
+    return null;
+  }
+  function ganzhi(ly){ return STEMS[((ly-4)%10+10)%10]+BRANCHES[((ly-4)%12+12)%12]; }
+  function zodiacOf(ly){ return ZODIAC[((ly-4)%12+12)%12]; }
+  function solarTermOn(y,m,d){
+    const dn=dateToDayNum(y,m,d);
+    for(let i=0;i<24;i++){
+      const deg=(270+i*15)%360;
+      for(const yy of [y-1,y,y+1]) if(termDay(yy,deg)===dn) return TERM_NAMES[i];
+    }
+    return null;
+  }
+  function nextSolarTerm(y,m,d){
+    const dn=dateToDayNum(y,m,d);
+    let best=null;
+    for(let i=0;i<24;i++){
+      const deg=(270+i*15)%360;
+      for(const yy of [y,y+1]){
+        const td=termDay(yy,deg);
+        if(td>dn&&(!best||td<best.day)) best={name:TERM_NAMES[i],day:td};
+      }
+    }
+    if(!best) return null;
+    const dt=dayNumToDate(best.day);
+    return {name:best.name,y:dt.y,m:dt.m,d:dt.d,inDays:best.day-dn};
+  }
+  return {toLunar:toLunar,ganzhi:ganzhi,zodiacOf:zodiacOf,solarTermOn:solarTermOn,nextSolarTerm:nextSolarTerm};
+})();
+
+
+/* ================= 面板渲染 ================= */
+const WX_TEXT = {
+  0:"晴朗", 1:"大致晴", 2:"局部多雲", 3:"陰天",
+  45:"有霧", 48:"霧淞", 51:"毛毛雨", 53:"毛毛雨", 55:"毛毛雨",
+  56:"凍毛雨", 57:"凍毛雨",
+  61:"小雨", 63:"中雨", 65:"大雨", 66:"凍雨", 67:"凍雨",
+  71:"小雪", 73:"中雪", 75:"大雪", 77:"雪珠",
+  80:"陣雨", 81:"陣雨", 82:"強陣雨", 85:"陣雪", 86:"強陣雪",
+  95:"雷雨", 96:"雷雨冰雹", 99:"強雷雨冰雹"
+};
+
+function nowInTZ() {
+  const f = new Intl.DateTimeFormat("en-CA", {
+    timeZone: CONFIG.TZ, year:"numeric", month:"2-digit", day:"2-digit",
+    hour:"2-digit", minute:"2-digit", hour12:false
+  });
+  const p = Object.fromEntries(f.formatToParts(new Date()).map(function(x){return [x.type, x.value];}));
+  return { y:+p.year, m:+p.month, d:+p.day, hh:p.hour, mm:p.minute };
+}
+
+function renderClock(t) {
+  document.getElementById("time").textContent = t.hh + ":" + t.mm;
+  const dt = new Date(Date.UTC(t.y, t.m - 1, t.d));
+  document.getElementById("date").textContent = new Intl.DateTimeFormat(CONFIG.LOCALE, {
+    timeZone:"UTC", year:"numeric", month:"long", day:"numeric", weekday:"long"
+  }).format(dt);
+
+  const lu = Lunar.toLunar(t.y, t.m, t.d);
+  if (lu) {
+    document.getElementById("lunar").innerHTML =
+      "農曆 " + lu.monthName + lu.dayName +
+      '<span class="gz">　' + Lunar.ganzhi(lu.lyear) + "年・" + Lunar.zodiacOf(lu.lyear) + "</span>";
+  }
+}
+
+function renderTerm(t) {
+  const bar = document.getElementById("termBar");
+  const today = Lunar.solarTermOn(t.y, t.m, t.d);
+  const next  = Lunar.nextSolarTerm(t.y, t.m, t.d);
+
+  if (today) {
+    bar.classList.add("isToday");
+    document.getElementById("termNow").textContent = "◆ 今日 " + today;
+  } else {
+    document.getElementById("termNow").textContent = "二十四節氣";
+  }
+  if (next) {
+    document.getElementById("termNext").textContent =
+      "下一節氣　" + next.name + "　" + next.m + "/" + next.d + "（" + next.inDays + " 天後）";
+  }
+}
+
+function renderCalendar(t) {
+  document.getElementById("calTitle").textContent = t.y + " 年 " + t.m + " 月";
+
+  const days = ["日","一","二","三","四","五","六"];
+  document.getElementById("calHead").innerHTML =
+    days.map(function(d,i){ return '<th class="' + (i===0?'sun':'') + '">' + d + '</th>'; }).join("");
+
+  const first = new Date(Date.UTC(t.y, t.m - 1, 1)).getUTCDay();
+  const dim   = new Date(Date.UTC(t.y, t.m, 0)).getUTCDate();
+  const prevDim = new Date(Date.UTC(t.y, t.m - 1, 0)).getUTCDate();
+
+  // 每格記錄它真正的西曆年月日，才能正確查農曆
+  const cells = [];
+  const pm = t.m === 1 ? 12 : t.m - 1, py = t.m === 1 ? t.y - 1 : t.y;
+  for (let i = first - 1; i >= 0; i--) cells.push({ n: prevDim - i, dim:true, y:py, m:pm, d:prevDim - i });
+  for (let i = 1; i <= dim; i++)       cells.push({ n: i, dim:false, today:i===t.d, y:t.y, m:t.m, d:i });
+  const nm = t.m === 12 ? 1 : t.m + 1, ny = t.m === 12 ? t.y + 1 : t.y;
+  let tail = 1;
+  while (cells.length % 7 !== 0) { cells.push({ n: tail, dim:true, y:ny, m:nm, d:tail }); tail++; }
+
+  let html = "";
+  for (let r = 0; r < cells.length / 7; r++) {
+    html += "<tr>";
+    for (let c = 0; c < 7; c++) {
+      const cell = cells[r * 7 + c];
+      const cls = [cell.dim?"dim":"", c===0?"sun":"", cell.today?"today":""].filter(Boolean).join(" ");
+
+      // 格子下方小字：優先序 節氣 > 初一(顯示月名) > 農曆日
+      let sub = "", hl = false;
+      const term = Lunar.solarTermOn(cell.y, cell.m, cell.d);
+      if (term) { sub = term; hl = true; }
+      else {
+        const lu = Lunar.toLunar(cell.y, cell.m, cell.d);
+        if (lu) {
+          if (lu.day === 1) { sub = lu.monthName; hl = true; }
+          else sub = lu.dayName;
+        }
+      }
+      html += '<td class="' + cls + '">'
+            + '<div class="dnum">' + cell.n + '</div>'
+            + '<div class="dsub' + (hl?' hl':'') + '">' + sub + '</div></td>';
+    }
+    html += "</tr>";
+  }
+  document.getElementById("calBody").innerHTML = html;
+}
+
+async function renderWeather() {
+  const url = "https://api.open-meteo.com/v1/forecast"
+    + "?latitude=" + CONFIG.LAT + "&longitude=" + CONFIG.LON
+    + "&current=temperature_2m,relative_humidity_2m,weather_code,apparent_temperature"
+    + "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+    + "&timezone=" + encodeURIComponent(CONFIG.TZ) + "&forecast_days=1";
+
+  // 8 秒逾時：避免 API 卡住導致 headless 截圖無限等待
+  const r = await fetch(url, { signal: AbortSignal.timeout(8000) });
+  if (!r.ok) throw new Error("weather HTTP " + r.status);
+  const j = await r.json();
+
+  const cur = j.current, d = j.daily;
+  document.getElementById("wxTemp").textContent = Math.round(cur.temperature_2m) + "°";
+  document.getElementById("wxDesc").textContent = WX_TEXT[cur.weather_code] || "—";
+  document.getElementById("wxMeta").innerHTML =
+      "最高 " + Math.round(d.temperature_2m_max[0]) + "°　最低 " + Math.round(d.temperature_2m_min[0]) + "°<br>"
+    + "體感 " + Math.round(cur.apparent_temperature) + "°　濕度 " + cur.relative_humidity_2m + "%<br>"
+    + "降雨機率 " + d.precipitation_probability_max[0] + "%";
+}
+
+(async function main() {
+  const t = nowInTZ();
+  // 農曆是純運算不會連網，但仍包起來以免單點失敗拖垮整張圖
+  try { renderClock(t); renderTerm(t); renderCalendar(t); }
+  catch (e) { document.getElementById("lunar").textContent = "農曆計算失敗：" + e.message; }
+
+  try { await renderWeather(); }
+  catch (e) {
+    document.getElementById("wxDesc").textContent = "天氣讀取失敗";
+    document.getElementById("wxMeta").textContent = String(e.message || e);
+  }
+  document.getElementById("footer").textContent = "更新於 " + t.hh + ":" + t.mm;
+})();
+</script>
+</body>
+</html>
