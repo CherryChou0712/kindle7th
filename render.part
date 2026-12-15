@@ -1,0 +1,198 @@
+
+/* ================= 天氣圖示（純 SVG，灰階高對比） =================
+   e-ink 沒有彩色、對比低，所以一律用黑色線條與實心填滿，
+   不用漸層、不用外部字型 emoji（Kindle 的 headless 環境不保證有）。
+   ================================================================= */
+function wxIcon(code, size){
+  const s = size || 26;
+  const S = (inner) =>
+    `<svg width="${s}" height="${s}" viewBox="0 0 32 32" fill="none" `
+    + `stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`;
+
+  const sun  = `<circle cx="16" cy="16" r="6" fill="#000"/>`
+             + `<g><path d="M16 3v3M16 26v3M3 16h3M26 16h3"/>`
+             + `<path d="M7 7l2 2M23 23l2 2M25 7l-2 2M9 23l-2 2"/></g>`;
+  const cloud= `<path d="M9 23h14a5 5 0 0 0 .5-10 7 7 0 0 0-13.4 2A4.5 4.5 0 0 0 9 23z" fill="#fff"/>`;
+  const cloudFilled = `<path d="M9 23h14a5 5 0 0 0 .5-10 7 7 0 0 0-13.4 2A4.5 4.5 0 0 0 9 23z" fill="#555" stroke="#000"/>`;
+  const sunSmall = `<circle cx="22" cy="11" r="4" fill="#000"/>`
+             + `<path d="M22 4v2M22 16v2M15 11h2M27 11h2"/>`;
+
+  switch(true){
+    case code===0:  return S(sun);                                   // 晴
+    case code===1:  return S(sunSmall + cloud);                      // 大致晴
+    case code===2:  return S(sunSmall + cloud);                      // 局部多雲
+    case code===3:  return S(cloudFilled);                           // 陰
+    case code===45 || code===48:                                     // 霧
+      return S(`<path d="M5 12h22M5 17h22M5 22h22" stroke-width="2.5"/>`);
+    case (code>=51&&code<=57):                                       // 毛毛雨
+      return S(cloud + `<path d="M12 26v2M18 26v2M24 26v2"/>`);
+    case (code>=61&&code<=67) || (code>=80&&code<=82):               // 雨
+      return S(cloud + `<path d="M11 25l-1 4M17 25l-1 4M23 25l-1 4" stroke-width="2.5"/>`);
+    case (code>=71&&code<=77) || code===85 || code===86:             // 雪
+      return S(cloud + `<path d="M12 27l0 .01M18 27l0 .01M24 27l0 .01" stroke-width="3"/>`
+                     + `<path d="M10 26l4 3M14 26l-4 3M20 26l4 3M24 26l-4 3" stroke-width="1.5"/>`);
+    case code>=95:                                                   // 雷雨
+      return S(cloud + `<path d="M17 24l-4 5h5l-3 4" stroke-width="2.5" fill="none"/>`);
+    default: return S(cloud);
+  }
+}
+
+const WX_TEXT = {
+  0:"晴朗", 1:"大致晴", 2:"局部多雲", 3:"陰天",
+  45:"有霧", 48:"霧淞", 51:"毛毛雨", 53:"毛毛雨", 55:"毛毛雨",
+  56:"凍毛雨", 57:"凍毛雨",
+  61:"小雨", 63:"中雨", 65:"大雨", 66:"凍雨", 67:"凍雨",
+  71:"小雪", 73:"中雪", 75:"大雪", 77:"雪珠",
+  80:"陣雨", 81:"陣雨", 82:"強陣雨", 85:"陣雪", 86:"強陣雪",
+  95:"雷雨", 96:"雷雨冰雹", 99:"強雷雨冰雹"
+};
+
+/* ================= 面板渲染 ================= */
+function nowInTZ() {
+  const f = new Intl.DateTimeFormat("en-CA", {
+    timeZone: CONFIG.TZ, year:"numeric", month:"2-digit", day:"2-digit",
+    hour:"2-digit", minute:"2-digit", hour12:false
+  });
+  const p = Object.fromEntries(f.formatToParts(new Date()).map(function(x){return [x.type,x.value];}));
+  return { y:+p.year, m:+p.month, d:+p.day, hh:p.hour, mm:p.minute };
+}
+
+function renderHead(t) {
+  document.getElementById("dayNum").textContent = t.d;
+  document.getElementById("ym").textContent = t.y + " 年 " + t.m + " 月";
+  const dt = new Date(Date.UTC(t.y, t.m - 1, t.d));
+  document.getElementById("wk").textContent =
+    new Intl.DateTimeFormat(CONFIG.LOCALE, { timeZone:"UTC", weekday:"long" }).format(dt);
+
+  const lu = Lunar.toLunar(t.y, t.m, t.d);
+  if (lu) {
+    document.getElementById("lunar").innerHTML =
+      "農曆 " + lu.monthName + lu.dayName
+      + '<span class="gz">　' + Lunar.ganzhi(lu.lyear) + "年・" + Lunar.zodiacOf(lu.lyear) + "</span>";
+  }
+}
+
+function renderTerm(t) {
+  const today = Lunar.solarTermOn(t.y, t.m, t.d);
+  const next  = Lunar.nextSolarTerm(t.y, t.m, t.d);
+  if (today) {
+    document.getElementById("termBar").classList.add("isToday");
+    document.getElementById("termNow").textContent = "◆ 今日 " + today;
+  } else {
+    document.getElementById("termNow").textContent = "二十四節氣";
+  }
+  if (next) {
+    document.getElementById("termNext").textContent =
+      "下一節氣　" + next.name + "　" + next.m + "/" + next.d + "（" + next.inDays + " 天後）";
+  }
+}
+
+function renderCalendar(t) {
+  const days = ["日","一","二","三","四","五","六"];
+  document.getElementById("calHead").innerHTML =
+    days.map(function(d,i){ return '<th class="' + (i===0?'sun':'') + '">' + d + '</th>'; }).join("");
+
+  const first   = new Date(Date.UTC(t.y, t.m - 1, 1)).getUTCDay();
+  const dim     = new Date(Date.UTC(t.y, t.m, 0)).getUTCDate();
+  const prevDim = new Date(Date.UTC(t.y, t.m - 1, 0)).getUTCDate();
+
+  // 每格記錄真正的西曆年月日，才能正確查農曆
+  const cells = [];
+  const pm = t.m === 1 ? 12 : t.m - 1, py = t.m === 1 ? t.y - 1 : t.y;
+  for (let i = first - 1; i >= 0; i--) cells.push({ n:prevDim-i, dim:true, y:py, m:pm, d:prevDim-i });
+  for (let i = 1; i <= dim; i++)       cells.push({ n:i, dim:false, today:i===t.d, y:t.y, m:t.m, d:i });
+  const nm = t.m === 12 ? 1 : t.m + 1, ny = t.m === 12 ? t.y + 1 : t.y;
+  let tail = 1;
+  while (cells.length % 7 !== 0) { cells.push({ n:tail, dim:true, y:ny, m:nm, d:tail }); tail++; }
+
+  let html = "";
+  for (let r = 0; r < cells.length / 7; r++) {
+    html += "<tr>";
+    for (let c = 0; c < 7; c++) {
+      const cell = cells[r*7+c];
+      const cls = [cell.dim?"dim":"", c===0?"sun":"", cell.today?"today":""].filter(Boolean).join(" ");
+      // 小字優先序：節氣 > 初一(月名) > 農曆日
+      let sub = "", hl = false;
+      const term = Lunar.solarTermOn(cell.y, cell.m, cell.d);
+      if (term) { sub = term; hl = true; }
+      else {
+        const lu = Lunar.toLunar(cell.y, cell.m, cell.d);
+        if (lu) { if (lu.day === 1) { sub = lu.monthName; hl = true; } else sub = lu.dayName; }
+      }
+      html += '<td class="' + cls + '">'
+            + '<div class="dnum">' + cell.n + '</div>'
+            + '<div class="dsub' + (hl?' hl':'') + '">' + sub + '</div></td>';
+    }
+    html += "</tr>";
+  }
+  document.getElementById("calBody").innerHTML = html;
+}
+
+function renderForecast(daily, t) {
+  const WK = ["日","一","二","三","四","五","六"];
+  let html = "";
+  const n = Math.min(7, daily.time.length);
+  for (let i = 0; i < n; i++) {
+    // daily.time[i] 形如 "2026-12-08"，直接切字串避免時區偏移
+    const parts = daily.time[i].split("-").map(Number);
+    const dow = new Date(Date.UTC(parts[0], parts[1]-1, parts[2])).getUTCDay();
+    const isToday = (parts[0]===t.y && parts[1]===t.m && parts[2]===t.d);
+    const pop = daily.precipitation_probability_max[i];
+    html += '<div class="fc-day' + (isToday?' isToday':'') + '">'
+          + '<div class="fc-wk">' + (isToday ? "今天" : WK[dow]) + '</div>'
+          + '<div class="fc-date">' + parts[1] + '/' + parts[2] + '</div>'
+          + '<div class="fc-ico">' + wxIcon(daily.weather_code[i], 26) + '</div>'
+          + '<div class="fc-hi">' + Math.round(daily.temperature_2m_max[i]) + '°</div>'
+          + '<div class="fc-lo">' + Math.round(daily.temperature_2m_min[i]) + '°</div>'
+          + '<div class="fc-pop' + (pop >= 50 ? ' wet' : '') + '">' + pop + '%</div>'
+          + '</div>';
+  }
+  document.getElementById("forecast").innerHTML = html;
+}
+
+async function renderWeather(t) {
+  const url = "https://api.open-meteo.com/v1/forecast"
+    + "?latitude=" + CONFIG.LAT + "&longitude=" + CONFIG.LON
+    + "&current=temperature_2m,relative_humidity_2m,weather_code,apparent_temperature"
+    + "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset"
+    + "&timezone=" + encodeURIComponent(CONFIG.TZ) + "&forecast_days=7";
+
+  // 8 秒逾時：避免 API 卡住導致 headless 截圖無限等待
+  const r = await fetch(url, { signal: AbortSignal.timeout(8000) });
+  if (!r.ok) throw new Error("weather HTTP " + r.status);
+  const j = await r.json();
+
+  const cur = j.current, d = j.daily;
+  document.getElementById("wxIcon").innerHTML = wxIcon(cur.weather_code, 54);
+  document.getElementById("wxTemp").textContent = Math.round(cur.temperature_2m) + "°";
+  document.getElementById("wxDesc").textContent = WX_TEXT[cur.weather_code] || "—";
+
+  // 日出日落取今天這筆，字串格式 "2026-12-08T06:26"
+  const sr = (d.sunrise && d.sunrise[0]) ? d.sunrise[0].split("T")[1] : "--:--";
+  const ss = (d.sunset  && d.sunset[0])  ? d.sunset[0].split("T")[1]  : "--:--";
+  document.getElementById("wxMeta").innerHTML =
+      "最高 " + Math.round(d.temperature_2m_max[0]) + "°　最低 " + Math.round(d.temperature_2m_min[0]) + "°<br>"
+    + "體感 " + Math.round(cur.apparent_temperature) + "°　濕度 " + cur.relative_humidity_2m + "%<br>"
+    + "日出 " + sr + "　日落 " + ss;
+
+  renderForecast(d, t);
+}
+
+(async function main() {
+  const t = nowInTZ();
+  // 農曆是純運算不會連網，但仍包起來以免單點失敗拖垮整張圖
+  try { renderHead(t); renderTerm(t); renderCalendar(t); }
+  catch (e) { document.getElementById("lunar").textContent = "農曆計算失敗：" + e.message; }
+
+  try { await renderWeather(t); }
+  catch (e) {
+    document.getElementById("wxDesc").textContent = "天氣讀取失敗";
+    document.getElementById("wxMeta").textContent = String(e.message || e);
+  }
+  // 顯示「資料更新時間」而非時鐘——這是時間戳，不是時間顯示
+  document.getElementById("footer").textContent =
+    "資料更新於 " + t.m + "/" + t.d + " " + t.hh + ":" + t.mm;
+})();
+</script>
+</body>
+</html>
