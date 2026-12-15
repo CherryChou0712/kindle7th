@@ -7,7 +7,7 @@ name: Keepalive
 
 on:
   schedule:
-    # 每月 1 號 03:17 UTC。挑一個冷門時間，避開整點的全球尖峰以減少延遲。
+    # 每月 1 號 03:17 UTC。挑冷門時間避開整點尖峰以減少延遲。
     - cron: "17 3 1 * *"
   workflow_dispatch:
 
@@ -36,7 +36,7 @@ jobs:
 
           git add .keepalive/last-run.txt
 
-          # --allow-empty 作為保險：即使內容湊巧沒變也仍產生一個 commit，
+          # --allow-empty 作為保險：即使內容湊巧沒變也仍產生 commit，
           # 否則這個月就等於沒有活動，保活就失效了。
           git commit --allow-empty -m "chore: keepalive $(date -u +%Y-%m-%d)"
           git push

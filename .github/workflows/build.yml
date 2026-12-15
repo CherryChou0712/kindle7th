@@ -2,8 +2,10 @@ name: Build Kindle dashboard image
 
 on:
   schedule:
-    # 每小時跑一次（UTC）。GitHub 免費排程常延遲 5-15 分鐘，屬正常現象。
-    - cron: "0 * * * *"
+    # 每 6 小時一次（UTC 的 02/08/14/20 = 台灣 10/16/22/04 點）。
+    # 挑非整點的分鐘以避開全球尖峰，減少排程延遲。
+    # 面板沒有時鐘，天氣與農曆都不需要高頻更新，這個頻率最省電、最護面板。
+    - cron: "23 2,8,14,20 * * *"
   workflow_dispatch:        # 允許手動按鈕觸發
   push:
     branches: [ main ]
@@ -67,7 +69,7 @@ jobs:
             -define png:color-type=0 \
             -strip \
             out/dashboard.png
-          # 自我驗證：確認真的是 color_type 0，否則讓 build 失敗
+          # 自我驗證：確認真的是 color type 0，否則讓 build 失敗而不是給出壞圖
           identify -verbose out/dashboard.png | grep -q "png:IHDR.color_type: 0" \
             || { echo "PNG 格式錯誤，Kindle 會顯示白畫面"; exit 1; }
           identify out/dashboard.png
@@ -96,4 +98,3 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
-
